@@ -25,9 +25,13 @@ if ! command -v codex >/dev/null 2>&1; then
     printf 'The launcher requires the Linux Codex CLI on PATH to start a session.\n' >&2
 fi
 
+# CDPATH= is an intentional one-shot environment assignment; plain "cd"
+# must not follow CDPATH.
+# shellcheck disable=SC1007
 source_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 destination=${1:-"${HOME:?Set HOME or supply an install directory.}/.local/bin"}
 install -d -- "$destination"
+# shellcheck disable=SC1007
 destination=$(CDPATH= cd -- "$destination" && pwd -P)
 if [ "$destination" = "$source_dir" ]; then
     printf 'Choose an install directory outside the source directory.\n' >&2
