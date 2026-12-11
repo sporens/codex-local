@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile check
+        run: python3 -m py_compile codex-local.py
+      - name: Smoke tests
+        env:
+          CODEX_LOCAL_CONFIG: ${{ runner.temp }}/codex-local-config.json
+        run: |
+          set -e
+          python3 codex-local.py --version
+          python3 codex-local.py --help >/dev/null
+          python3 codex-local.py --completions bash | bash -n
+          python3 codex-local.py --completions zsh >/dev/null
+          python3 codex-local.py --profile-config ci model=gpt-5.1-codex >/dev/null
+          python3 codex-local.py --profile-config ci model=inherit >/dev/null
+          python3 codex-local.py --profiles
+          python3 codex-local.py --reset ci --yes
+      - name: Shellcheck install.sh
+        uses: ludeeus/action-shellcheck@master
+        with:
+          severity: warning

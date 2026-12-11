@@ -125,3 +125,7 @@ Selecting a local model sends a short test request to `/v1/responses`. Use `--ch
 The launcher checks for model weights on a CUDA device in the router's effective memory report. Use a CUDA-enabled llama.cpp build with GPU offload configured for the model. On supported routers, a positive `--models-memory-margin` enables [memory reporting and memory-based eviction](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#memory-based-unloading).
 
 If your router cannot report CUDA placement or you intend to use CPU inference, put `--allow-without-cuda` before `--local` or `--check-model`, or use it by itself for the menu. The inference check still runs and skips the CUDA follow-up request.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
