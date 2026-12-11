@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from warnings import catch_warnings, simplefilter
 
-LAUNCHER_VERSION = "0.7.0"
+LAUNCHER_VERSION = "0.8.0"
 LOOPBACK_URLS = ("http://127.0.0.1:8080/v1", "http://127.0.0.1:9931/v1")
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 DEFAULT_CONFIG = {
@@ -960,6 +960,19 @@ def server_models(opener, base_url, *, timeout):
     return models
 
 
+def ollama_models(opener, base_url, *, timeout):
+    entries = request_json(opener, base_url + "/api/tags", timeout=timeout).get("models")
+    if not isinstance(entries, list):
+        raise RuntimeError("Ollama did not return a model list.")
+    models = {
+        entry["name"]: entry for entry in entries
+        if isinstance(entry, dict) and valid_model_id(entry.get("name"))
+    }
+    if not models:
+        raise RuntimeError("Ollama returned no models.")
+    return models
+
+
 def check_ollama(timeout, base_url="http://127.0.0.1:11434"):
     opener = build_opener(ProxyHandler({}))
     try:
@@ -1113,11 +1126,16 @@ def catalog_file(codex_home, models):
     return path
 
 
-def list_models(base_url, local_models, model_entries, openai_models, *, machine_readable):
+def list_models(base_url, local_models, model_entries, openai_models, ollama_instances=(), *, machine_readable):
     models = [
         {"provider": "local", "id": model, "name": name, "status": model_status(model_entries[model])}
         for model, name in local_models.items()
     ]
+    models.extend(
+        {"provider": "ollama", "id": model, "name": model, "base_url": host}
+        for host, entries in ollama_instances
+        for model in entries
+    )
     models.append({"provider": "openai", "id": None, "name": "Account default"})
     models.extend(
         {"provider": "openai", "id": model, "name": name}
@@ -1129,10 +1147,17 @@ def list_models(base_url, local_models, model_entries, openai_models, *, machine
     for entry in models:
         model = "Account default" if entry["id"] is None else entry["id"]
         status = entry.get("status")
-        print(f"{entry['provider']}\t{model}" + (f" [{status}]" if status else ""))
+        host = entry.get("base_url")
+        detail = ""
+        if status:
+            detail += f" [{status}]"
+        if host:
+            detail += f" ({host})"
+        print(f"{entry['provider']}\t{model}" + detail)
 
 
-def choose_model(base_url, local_models, model_entries, openai_models, configure=None, default_model=None):
+def choose_model(base_url, local_models, model_entries, openai_models, configure=None, default_model=None,
+                 ollama_instances=()):
     choices = []
 
     def show_menu():
@@ -1140,18 +1165,25 @@ def choose_model(base_url, local_models, model_entries, openai_models, configure
         if local_models:
             print(f"Local llama.cpp ({base_url})")
             for model, name in local_models.items():
-                choices.append(("local", model))
+                choices.append(("local", model, base_url))
                 status = model_status(model_entries[model])
                 marker = f" [{status}]" if status else ""
                 if model == default_model:
                     marker += " (last used)"
                 print(f"  {len(choices)}. {name}{marker}")
 
+        for host, entries in ollama_instances:
+            print(f"Ollama ({host})")
+            for model in entries:
+                choices.append(("ollama", model, host))
+                marker = " (last used)" if model == default_model else ""
+                print(f"  {len(choices)}. {model}{marker}")
+
         print("OpenAI")
-        choices.append(("openai", None))
+        choices.append(("openai", None, None))
         print(f"  {len(choices)}. Account default")
         for model, name in openai_models.items():
-            choices.append(("openai", model))
+            choices.append(("openai", model, None))
             print(f"  {len(choices)}. {terminal_text(name)}")
 
     show_menu()
@@ -1168,10 +1200,14 @@ def choose_model(base_url, local_models, model_entries, openai_models, configure
             show_menu()
             continue
         try:
-            if not answer and default_model in local_models:
-                selection = choices.index(("local", default_model)) + 1
+            if answer:
+                selection = int(answer)
             else:
-                selection = int(answer or "1")
+                selection = 1
+                for position, choice in enumerate(choices, start=1):
+                    if choice[1] == default_model and choice[0] in ("local", "ollama"):
+                        selection = position
+                        break
             if 1 <= selection <= len(choices):
                 return choices[selection - 1]
         except ValueError:
@@ -1391,8 +1427,10 @@ def show_help():
         "to run --oss against a remote or secondary instance; you choose which one at launch.\n"
         "Set llama_hosts to a comma-separated list of llama.cpp URLs to run against several\n"
         "llama.cpp servers when llama_base_url is not set; you choose which one at launch.\n"
+        "When ollama_hosts is set, the model menu also lists the models from each reachable\n"
+        "Ollama server; choosing one runs Codex with --oss against that server.\n"
         "In the model menu, press c to configure settings. codex-local remembers the last local\n"
-        "model you selected and marks it as the default in the menu.\n"
+        "or Ollama model you selected and marks it as the default in the menu.\n"
         "--doctor checks Python, the Codex CLI, the config, the active profile, every configured\n"
         "llama.cpp server, and every configured Ollama host. --reset clears a profile's overrides\n"
         "back to defaults.\n"
@@ -1579,6 +1617,13 @@ def main(extra):
         extra = extra[1:]
 
     timeout = config["discovery_timeout_seconds"]
+    ollama_poll = None
+    if config.get("ollama_hosts") and mode not in ("--local", "--check", "--check-model"):
+        ollama_opener = build_opener(ProxyHandler({}))
+        ollama_poll = [
+            (host, start_request(ollama_models, ollama_opener, host, timeout=timeout))
+            for host in config["ollama_hosts"]
+        ]
     configured_url = os.environ.get("LLAMA_BASE_URL") or config["llama_base_url"]
     default_model = last_saved_model(data, profile)
     base_url, model_entries = None, {}
@@ -1635,6 +1680,14 @@ def main(extra):
             base_url, model_entries, opener, api_key = connect_or_configure(
                 opener, urls, timeout, path, profile, api_key,
             )
+    ollama_instances = []
+    if ollama_poll is not None:
+        for host, finish in ollama_poll:
+            try:
+                ollama_instances.append((host, finish()))
+            except (OSError, ValueError, RuntimeError):
+                pass
+
     if mode == "--check":
         if base_url is None:
             return 1
@@ -1663,7 +1716,7 @@ def main(extra):
         openai_models = cached_models(codex_home / "models_cache.json")
         if mode == "--list-models":
             list_models(
-                base_url, local_models, model_entries, openai_models,
+                base_url, local_models, model_entries, openai_models, ollama_instances,
                 machine_readable=extra == ["--list-models", "--json"],
             )
             return
@@ -1672,12 +1725,20 @@ def main(extra):
                 base_url, local_models, model_entries, openai_models,
                 configure=lambda: configure_settings(path, profile),
                 default_model=default_model,
+                ollama_instances=ollama_instances,
             )
             if selection is None:
                 return
-            provider, model = selection
+            provider, model, host = selection
             if provider == "openai":
                 arguments = openai_args if model is None else [*openai_args, "--model", model]
+                break
+            if provider == "ollama":
+                os.environ["CODEX_OSS_BASE_URL"] = host + "/v1"
+                arguments = [
+                    *sandbox_args, *setting_args, "--oss",
+                    "--local-provider", "ollama", "--model", model,
+                ]
                 break
             try:
                 arguments = sandbox_args + setting_args + prepare_local_launch(
@@ -1689,7 +1750,7 @@ def main(extra):
                 if not sys.stdin.isatty():
                     raise
                 print(f"codex-local: {error}", file=sys.stderr)
-    if provider == "local":
+    if provider in ("local", "ollama"):
         chosen_model = selected_local if selected_local is not None else model
         try:
             save_last_model(path, profile, chosen_model)
