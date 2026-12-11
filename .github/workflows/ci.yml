@@ -7,10 +7,16 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runs-on }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.9", "3.12"]
+        include:
+          # Ubuntu 24.04 is the last runner image with Python 3.9 builds.
+          - python-version: "3.9"
+            runs-on: ubuntu-24.04
+          - python-version: "3.12"
+            runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,7 +37,14 @@ jobs:
           python3 codex-local.py --profile-config ci model=inherit >/dev/null
           python3 codex-local.py --profiles
           python3 codex-local.py --reset ci --yes
-      - name: Shellcheck install.sh
-        uses: ludeeus/action-shellcheck@master
-        with:
-          severity: warning
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+      - name: Check install.sh
+        run: shellcheck install.sh
