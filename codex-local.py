@@ -379,7 +379,7 @@ SETTINGS = [
     {
         "key": "model",
         "label": "Model",
-        "group": "advanced",
+        "group": "model",
         "help": "Default model for OpenAI launches. Leave inherited to pick a model at launch.",
         "type": "str",
         "codex": True,
@@ -387,7 +387,7 @@ SETTINGS = [
     {
         "key": "model_reasoning_summary",
         "label": "Reasoning summary",
-        "group": "advanced",
+        "group": "model",
         "help": "How much reasoning detail the interface shows.",
         "choices": ["auto", "concise", "detailed", "none"],
         "codex": True,
@@ -395,7 +395,7 @@ SETTINGS = [
     {
         "key": "model_verbosity",
         "label": "Verbosity",
-        "group": "advanced",
+        "group": "model",
         "help": "How verbose the model's responses are.",
         "choices": ["low", "medium", "high"],
         "codex": True,
@@ -403,7 +403,7 @@ SETTINGS = [
     {
         "key": "model_context_window",
         "label": "Context window (tokens)",
-        "group": "advanced",
+        "group": "model",
         "help": "Override the model's context window size in tokens.",
         "type": "int",
         "codex": True,
@@ -411,7 +411,7 @@ SETTINGS = [
     {
         "key": "model_auto_compact_token_limit",
         "label": "Auto-compact limit (tokens)",
-        "group": "advanced",
+        "group": "model",
         "help": "Compact the conversation automatically once it exceeds this token count.",
         "type": "int",
         "codex": True,
@@ -419,7 +419,7 @@ SETTINGS = [
     {
         "key": "service_tier",
         "label": "Service tier",
-        "group": "advanced",
+        "group": "model",
         "help": "Route requests through a service tier: 'fast' for priority, 'flex' for slower batch pricing.",
         "choices": ["fast", "flex"],
         "codex": True,
@@ -451,7 +451,7 @@ SETTINGS = [
     {
         "key": "oss_provider",
         "label": "Local OSS provider",
-        "group": "advanced",
+        "group": "servers",
         "help": "Backend used with --oss: ollama (port 11434) or lmstudio (port 1234). Unset lets Codex choose.",
         "choices": ["ollama", "lmstudio"],
         "codex": True,
@@ -459,7 +459,7 @@ SETTINGS = [
     {
         "key": "ollama_hosts",
         "label": "Ollama instances",
-        "group": "advanced",
+        "group": "servers",
         "help": (
             "Comma-separated URLs of Ollama servers for --oss, for example "
             "http://192.168.1.10:11434,http://127.0.0.1:11434. With several instances "
@@ -470,7 +470,7 @@ SETTINGS = [
     {
         "key": "llama_hosts",
         "label": "llama.cpp instances",
-        "group": "advanced",
+        "group": "servers",
         "help": (
             "Comma-separated URLs of llama.cpp servers, for example "
             "http://192.168.1.10:8080,http://127.0.0.1:8080. Used when llama_base_url is not set; "
@@ -614,7 +614,12 @@ def configure_settings(path, profile):
             profiles.setdefault(profile, {})
         settings = profile_settings(data, profile)
         entries = []
-        for title, group in (("Common settings", "common"), ("Advanced settings", "advanced")):
+        for title, group in (
+            ("Common settings", "common"),
+            ("Model settings", "model"),
+            ("Server instances", "servers"),
+            ("Advanced settings", "advanced"),
+        ):
             specs = [spec for spec in SETTINGS if spec["group"] == group]
             print(f"\n{title}")
             for spec in specs:
@@ -1378,7 +1383,8 @@ def show_help():
         "       codex-local --completions bash|zsh\n"
         "       codex-local --launcher-profile NAME [LAUNCHER_ARGS…]\n\n"
         "Start CODEX_ARGS with -- to bypass launcher option handling in menu and --local mode.\n"
-        "Use --configure to set common and advanced settings interactively for the active profile.\n"
+        "Use --configure to set common, model, server, and advanced settings interactively for the\n"
+        "active profile.\n"
         "--oss runs Codex against a local Ollama or LM Studio server. Set the oss_provider setting\n"
         "or pass --local-provider ollama|lmstudio in CODEX_ARGS to pick the backend; Codex pulls\n"
         "missing models automatically. Set ollama_hosts to a comma-separated list of Ollama URLs\n"
