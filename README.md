@@ -26,7 +26,7 @@ codex-local --oss
 codex-local --oss gpt-oss:20b
 ```
 
-- The launcher shows progress while querying `GET /v1/models`. The menu shows the server's model status, including models in memory. If discovery fails, the menu still offers OpenAI. In an interactive terminal, the menu reopens after a failed local model check. Enter a model number, or type `q` to exit.
+- The launcher shows progress while querying `GET /v1/models`. It remembers the last local model you selected and marks it in the menu; pressing Enter picks that default. The menu shows the server's model status, including models in memory. If discovery fails, the menu still offers OpenAI. In an interactive terminal, the menu reopens after a failed local model check. Enter a model number, or type `q` to exit.
 - OpenAI entries come from the Codex model cache when available. The **Account default** menu entry uses your normal Codex login. `--openai` opens the OpenAI provider directly. Use `codex login` if you need to sign in.
 - `--list-models` prints model IDs. Add `--json` for structured stdout with the selected endpoint and model entries. If the local endpoint is unavailable, diagnostics go to stderr and the result still includes the available OpenAI entries. Use `--check` when endpoint availability should determine the exit status.
 - `--local MODEL` selects a local model by ID without opening the menu. Additional arguments are forwarded to Codex. The launcher reads the OpenAI cache and stores generated catalogs under `${CODEX_HOME:-~/.codex}/codex-local`. Launches share a catalog when the model list matches and use separate files when the catalog differs. The default sandbox is workspace-write with command networking enabled where the effective permission policy permits it.
@@ -49,6 +49,8 @@ With `llama_base_url` set to `null`, discovery checks ports 8080 and 9931 on `12
 The `oss_provider` setting (`ollama` or `lmstudio`) selects the backend for `--oss`. Ollama serves on port 11434 and must be version 0.13.4 or newer; LM Studio serves on port 1234. Leave it unset to let Codex pick or ask, and Codex pulls missing models automatically.
 
 The `ollama_hosts` setting lists Ollama servers for `--oss` as comma-separated URLs, for example `http://192.168.1.10:11434,http://127.0.0.1:11434`. Trailing `/v1` suffixes are removed automatically, and duplicates are rejected. In an interactive terminal codex-local shows the list and asks which instance to use; in scripts the first entry is used and a note goes to stderr. The launcher checks the chosen server before launching and passes its address to Codex through `CODEX_OSS_BASE_URL`. If the chosen server is unreachable, codex-local tries the remaining hosts in order; in an interactive terminal it asks before switching, and in scripts it prints a note to stderr and continues. The original error is reported only when no host responds. Setting `ollama_hosts` implies the `ollama` provider when `oss_provider` is unset. Each profile can keep its own list, and the default is `http://127.0.0.1:11434`.
+
+The `llama_hosts` setting lists llama.cpp servers as comma-separated URLs, for example `http://192.168.1.10:8080,http://127.0.0.1:8080`. Trailing `/v1` suffixes are kept or appended automatically, and duplicates are rejected. It applies when `llama_base_url` is not set and `LLAMA_BASE_URL` is unset. In an interactive terminal with several instances codex-local asks which one to use (the first entry is the default); the remaining hosts stay available as fallbacks. Each profile can keep its own list.
 
 `codex-local --check` tests the model-list endpoint without loading a model or starting Codex. If discovery fails in an interactive terminal, the launcher offers to test a different URL. It saves the replacement to the selected launcher profile after a successful connection. Decline to continue to the OpenAI menu during normal launch.
 
@@ -79,7 +81,7 @@ codex-local --launcher-profile windows --check
 codex-local --use-profile windows
 ```
 
-Profiles inherit settings from `default` and can override any launcher setting, including `llama_base_url`, `discovery_timeout_seconds`, `inference_timeout_seconds`, `require_cuda`, `sandbox_mode`, `network_access`, `oss_provider`, and `ollama_hosts`. Set a key to `inherit` to remove its override. The defaults require verified CUDA placement and enable command networking in workspace-write sessions where permitted. `--launcher-profile NAME` selects a profile for one invocation. `--use-profile NAME` sets the default for future invocations. Codex's own `--profile` argument is forwarded separately.
+Profiles inherit settings from `default` and can override any launcher setting, including `llama_base_url`, `discovery_timeout_seconds`, `inference_timeout_seconds`, `require_cuda`, `sandbox_mode`, `network_access`, `oss_provider`, `ollama_hosts`, and `llama_hosts`. Set a key to `inherit` to remove its override. The defaults require verified CUDA placement and enable command networking in workspace-write sessions where permitted. `--launcher-profile NAME` selects a profile for one invocation. `--use-profile NAME` sets the default for future invocations. Codex's own `--profile` argument is forwarded separately.
 
 ## Diagnostics and maintenance
 
@@ -90,7 +92,7 @@ codex-local --reset windows --yes
 codex-local --completions bash
 ```
 
-`--doctor` checks Python, the Codex CLI, the config file, the active profile, the llama.cpp endpoint, and every configured Ollama host, then prints an `ok`, `warn`, or `FAIL` line for each. Unreachable servers are warnings; a missing Codex CLI or invalid profile is a failure.
+`--doctor` checks Python, the Codex CLI, the config file, the active profile, every configured llama.cpp server, and every configured Ollama host, then prints an `ok`, `warn`, or `FAIL` line for each. Unreachable servers are warnings; a missing Codex CLI or invalid profile is a failure.
 
 `--reset [NAME]` clears a launcher profile's overrides back to defaults and removes the profile when it becomes empty. Without a name it resets the active profile. Interactive runs confirm first; pass `--yes` for scripts.
 

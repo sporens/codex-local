@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from warnings import catch_warnings, simplefilter
 
-LAUNCHER_VERSION = "0.6.0"
+LAUNCHER_VERSION = "0.7.0"
 LOOPBACK_URLS = ("http://127.0.0.1:8080/v1", "http://127.0.0.1:9931/v1")
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 DEFAULT_CONFIG = {
@@ -180,6 +180,25 @@ def normalize_ollama_hosts(answer):
     return hosts
 
 
+def normalize_llama_host(value):
+    try:
+        return normalize_url(value)
+    except ValueError:
+        raise ValueError(
+            "Use an HTTP or HTTPS llama.cpp URL (for example http://192.168.1.10:8080)."
+        ) from None
+
+
+def normalize_llama_hosts(answer):
+    parts = [part for part in answer.split(",") if part.strip()]
+    if not parts:
+        raise ValueError("Enter at least one llama.cpp URL, separated by commas.")
+    hosts = list(dict.fromkeys(normalize_llama_host(part) for part in parts))
+    if len(hosts) != len(parts):
+        raise ValueError("Remove duplicate llama.cpp URLs.")
+    return hosts
+
+
 def config_path():
     override = os.environ.get("CODEX_LOCAL_CONFIG")
     if override:
@@ -252,6 +271,8 @@ def effective_config(data, name, *, local=True):
             validate_setting(spec, value, name)
             if spec.get("type") == "urls":
                 value = [normalize_ollama_host(item) for item in value]
+            elif spec.get("type") == "llama_urls":
+                value = [normalize_llama_host(item) for item in value]
         config[key] = value
     return config
 
@@ -278,6 +299,8 @@ def edit_profile(data, name, assignments):
             pass
         if isinstance(value, str) and specs.get(key, {}).get("type") == "urls":
             value = normalize_ollama_hosts(value)
+        elif isinstance(value, str) and specs.get(key, {}).get("type") == "llama_urls":
+            value = normalize_llama_hosts(value)
         settings[key] = None if key == "llama_base_url" and value == "auto" else value
     return effective_config(data, name)
 
@@ -445,6 +468,17 @@ SETTINGS = [
         "type": "urls",
     },
     {
+        "key": "llama_hosts",
+        "label": "llama.cpp instances",
+        "group": "advanced",
+        "help": (
+            "Comma-separated URLs of llama.cpp servers, for example "
+            "http://192.168.1.10:8080,http://127.0.0.1:8080. Used when llama_base_url is not set; "
+            "with several instances codex-local asks which one to use."
+        ),
+        "type": "llama_urls",
+    },
+    {
         "key": "discovery_timeout_seconds",
         "label": "Discovery timeout (seconds)",
         "group": "advanced",
@@ -500,6 +534,8 @@ def parse_setting(spec, answer):
             raise ValueError("Enter a number.") from None
     if kind == "urls":
         return normalize_ollama_hosts(answer)
+    if kind == "llama_urls":
+        return normalize_llama_hosts(answer)
     if not answer.isprintable():
         raise ValueError("Enter text.")
     return answer
@@ -537,6 +573,15 @@ def validate_setting(spec, value, profile):
             hosts = [normalize_ollama_host(item) for item in value]
         except ValueError:
             raise ValueError(f"{where} must contain HTTP or HTTPS Ollama URLs.") from None
+        if len(set(hosts)) != len(hosts):
+            raise ValueError(f"{where} must not contain duplicate URLs.")
+    elif kind == "llama_urls":
+        if not isinstance(value, list) or not value:
+            raise ValueError(f"{where} must be a list of llama.cpp URLs.")
+        try:
+            hosts = [normalize_llama_host(item) for item in value]
+        except ValueError:
+            raise ValueError(f"{where} must contain HTTP or HTTPS llama.cpp URLs.") from None
         if len(set(hosts)) != len(hosts):
             raise ValueError(f"{where} must not contain duplicate URLs.")
     elif not valid_model_id(value):
@@ -821,6 +866,19 @@ def save_server(path, profile, url):
         profile_settings(data, profile)["llama_base_url"] = url
 
 
+def save_last_model(path, profile, model):
+    with update_config(path) as data:
+        profile_settings(data, profile)["last_model"] = model
+
+
+def last_saved_model(data, profile):
+    try:
+        model = profile_settings(data, profile).get("last_model")
+    except ValueError:
+        return None
+    return model if isinstance(model, str) and valid_model_id(model) else None
+
+
 class RejectRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise HTTPError(req.full_url, code, "Redirect refused. Use the final API URL.", headers, fp)
@@ -1069,7 +1127,7 @@ def list_models(base_url, local_models, model_entries, openai_models, *, machine
         print(f"{entry['provider']}\t{model}" + (f" [{status}]" if status else ""))
 
 
-def choose_model(base_url, local_models, model_entries, openai_models, configure=None):
+def choose_model(base_url, local_models, model_entries, openai_models, configure=None, default_model=None):
     choices = []
 
     def show_menu():
@@ -1080,6 +1138,8 @@ def choose_model(base_url, local_models, model_entries, openai_models, configure
                 choices.append(("local", model))
                 status = model_status(model_entries[model])
                 marker = f" [{status}]" if status else ""
+                if model == default_model:
+                    marker += " (last used)"
                 print(f"  {len(choices)}. {name}{marker}")
 
         print("OpenAI")
@@ -1103,7 +1163,10 @@ def choose_model(base_url, local_models, model_entries, openai_models, configure
             show_menu()
             continue
         try:
-            selection = int(answer or "1")
+            if not answer and default_model in local_models:
+                selection = choices.index(("local", default_model)) + 1
+            else:
+                selection = int(answer or "1")
             if 1 <= selection <= len(choices):
                 return choices[selection - 1]
         except ValueError:
@@ -1177,17 +1240,23 @@ def run_doctor(path, data, profile):
 
     timeout = config["discovery_timeout_seconds"]
     configured = os.environ.get("LLAMA_BASE_URL") or config["llama_base_url"]
-    urls = (configured,) if configured else LOOPBACK_URLS
+    if configured:
+        urls = (configured,)
+    elif config.get("llama_hosts"):
+        urls = tuple(config["llama_hosts"])
+    else:
+        urls = LOOPBACK_URLS
     opener = llama_opener(os.environ.get(LLAMA_KEY_ENV))
+    found = False
     for url in urls:
         try:
             base = normalize_url(url)
             models = server_models(opener, base, timeout=timeout)
         except (ValueError, OSError, HTTPException, RuntimeError):
             continue
+        found = True
         line("ok", "llama.cpp", f"{base} serves {len(models)} models")
-        break
-    else:
+    if not found:
         line("warn", "llama.cpp", f"no server found at {', '.join(map(str, urls))}; run --setup or start llama.cpp")
 
     for host in config.get("ollama_hosts") or ["http://127.0.0.1:11434"]:
@@ -1314,9 +1383,13 @@ def show_help():
         "or pass --local-provider ollama|lmstudio in CODEX_ARGS to pick the backend; Codex pulls\n"
         "missing models automatically. Set ollama_hosts to a comma-separated list of Ollama URLs\n"
         "to run --oss against a remote or secondary instance; you choose which one at launch.\n"
-        "In the model menu, press c to configure settings.\n"
-        "--doctor checks Python, the Codex CLI, the config, the active profile, llama.cpp, and every\n"
-        "configured Ollama host. --reset clears a profile's overrides back to defaults.\n"
+        "Set llama_hosts to a comma-separated list of llama.cpp URLs to run against several\n"
+        "llama.cpp servers when llama_base_url is not set; you choose which one at launch.\n"
+        "In the model menu, press c to configure settings. codex-local remembers the last local\n"
+        "model you selected and marks it as the default in the menu.\n"
+        "--doctor checks Python, the Codex CLI, the config, the active profile, every configured\n"
+        "llama.cpp server, and every configured Ollama host. --reset clears a profile's overrides\n"
+        "back to defaults.\n"
         "--completions prints a shell completion script; load it with eval.\n"
         f"Launcher settings: {config_path()}"
     )
@@ -1501,20 +1574,43 @@ def main(extra):
 
     timeout = config["discovery_timeout_seconds"]
     configured_url = os.environ.get("LLAMA_BASE_URL") or config["llama_base_url"]
+    default_model = last_saved_model(data, profile)
     base_url, model_entries = None, {}
     opener = None
+    llama_hosts = config.get("llama_hosts") or []
     try:
-        urls = (normalize_url(configured_url),) if configured_url is not None else LOOPBACK_URLS
+        if configured_url is not None:
+            urls = (normalize_url(configured_url),)
+        elif llama_hosts:
+            urls = tuple(llama_hosts)
+        else:
+            urls = LOOPBACK_URLS
     except ValueError as error:
         if mode in ("--local", "--check", "--check-model"):
             raise ValueError(f"Invalid LLAMA_BASE_URL. {error}") from error
         print(f"Invalid LLAMA_BASE_URL. {error}", file=sys.stderr)
     else:
-        if api_key and configured_url is None:
+        if api_key and configured_url is None and not llama_hosts:
             if mode in ("--local", "--check-model", "--check"):
                 raise ValueError(explicit_url_hint)
             print(explicit_url_hint, file=sys.stderr)
             urls = ()
+        if (
+            llama_hosts and configured_url is None and len(urls) > 1
+            and sys.stdin.isatty() and sys.stdout.isatty()
+        ):
+            print("llama.cpp instances:")
+            for index, host in enumerate(urls, start=1):
+                print(f"  {index}. {host}")
+            while True:
+                answer = input(f"Choose instance [1-{len(urls)}] (default 1): ").strip()
+                if not answer:
+                    break
+                if answer.isdigit() and 1 <= int(answer) <= len(urls):
+                    chosen = urls[int(answer) - 1]
+                    urls = (chosen, *(host for host in urls if host != chosen))
+                    break
+                print(f"Enter a number from 1 to {len(urls)}.")
         opener = llama_opener(api_key) if urls else None
 
     if opener is not None:
@@ -1569,6 +1665,7 @@ def main(extra):
             selection = choose_model(
                 base_url, local_models, model_entries, openai_models,
                 configure=lambda: configure_settings(path, profile),
+                default_model=default_model,
             )
             if selection is None:
                 return
@@ -1586,6 +1683,12 @@ def main(extra):
                 if not sys.stdin.isatty():
                     raise
                 print(f"codex-local: {error}", file=sys.stderr)
+    if provider == "local":
+        chosen_model = selected_local if selected_local is not None else model
+        try:
+            save_last_model(path, profile, chosen_model)
+        except (OSError, ValueError):
+            pass
     if provider == "local" and api_key:
         os.environ[LLAMA_KEY_ENV] = api_key
     sys.stdout.flush()
