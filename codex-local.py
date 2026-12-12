@@ -2,6 +2,7 @@
 """Launch Codex with a model from llama.cpp, Ollama, LM Studio, or the standard OpenAI provider."""
 
 from contextlib import contextmanager
+from datetime import date
 import fcntl
 from getpass import GetPassWarning, getpass
 from hashlib import sha256
@@ -1117,6 +1118,66 @@ def write_json(path, data, *, replace=True):
             temporary_path.unlink(missing_ok=True)
 
 
+MODEL_FACTS_URL = "https://openrouter.ai/api/v1/models"
+
+
+def model_facts(codex_home, *, timeout=15):
+    """Return {slug: {"in": usd_per_token, "out": usd_per_token, "iq": int|None}} for OpenAI models.
+
+    Pricing and the Artificial Analysis intelligence index come from OpenRouter's public
+    model list. The result is cached for one day; a failed refresh falls back to the
+    stale cache so the listings keep working offline.
+    """
+    path = codex_home / "codex-local" / "model-facts.json"
+    today = date.today().isoformat()
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        cached = None
+    if not isinstance(cached, dict) or not isinstance(cached.get("facts"), dict):
+        cached = None
+    if cached and cached.get("fetched_at") == today:
+        return cached["facts"]
+    try:
+        entries = request_json(build_opener(), MODEL_FACTS_URL, timeout=timeout).get("data")
+        if not isinstance(entries, list):
+            raise RuntimeError("OpenRouter returned no model list.")
+        facts = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or not entry.get("id", "").startswith("openai/"):
+                continue
+            slug = entry["id"][len("openai/"):]
+            if ":batch" in slug or ":free" in slug or ":extended" in slug:
+                continue
+            pricing = entry.get("pricing") or {}
+            benchmarks = (entry.get("benchmarks") or {}).get("artificial_analysis") or {}
+
+            def price(field):
+                value = pricing.get(field)
+                return float(value) if isinstance(value, str) or isinstance(value, (int, float)) else None
+
+            facts[slug] = {"in": price("prompt"), "out": price("completion"), "iq": benchmarks.get("intelligence_index")}
+        write_json(path, {"fetched_at": today, "facts": facts})
+        return facts
+    except (OSError, HTTPException, ValueError, RuntimeError, RecursionError) as error:
+        if cached:
+            return cached["facts"]
+        print(f"codex-local: Could not load model pricing and IQ data. {error}", file=sys.stderr)
+        return {}
+
+
+def facts_label(facts):
+    if not isinstance(facts, dict):
+        return ""
+    label = ""
+    if facts.get("in") is not None and facts.get("out") is not None:
+        label = f" ${facts['in'] * 1_000_000:.4g}/${facts['out'] * 1_000_000:.4g} per 1M"
+    if isinstance(facts.get("iq"), (int, float)):
+        label += f" \u00b7 IQ {facts['iq']:g}"
+    return label
+
+
+
 def catalog_file(codex_home, models):
     catalog = local_catalog(models)
     digest = sha256(json.dumps(catalog, separators=(",", ":")).encode("ascii")).hexdigest()
@@ -1126,7 +1187,7 @@ def catalog_file(codex_home, models):
     return path
 
 
-def list_models(base_url, local_models, model_entries, openai_models, ollama_instances=(), *, machine_readable):
+def list_models(base_url, local_models, model_entries, openai_models, ollama_instances=(), facts=None, *, machine_readable):
     models = [
         {"provider": "local", "id": model, "name": name, "status": model_status(model_entries[model])}
         for model, name in local_models.items()
@@ -1138,7 +1199,8 @@ def list_models(base_url, local_models, model_entries, openai_models, ollama_ins
     )
     models.append({"provider": "openai", "id": None, "name": "Account default"})
     models.extend(
-        {"provider": "openai", "id": model, "name": name}
+        {"provider": "openai", "id": model, "name": name,
+         **({"facts": (facts or {}).get(model)} if facts else {})}
         for model, name in openai_models.items()
     )
     if machine_readable:
@@ -1153,11 +1215,12 @@ def list_models(base_url, local_models, model_entries, openai_models, ollama_ins
             detail += f" [{status}]"
         if host:
             detail += f" ({host})"
+        detail += facts_label(entry.get("facts"))
         print(f"{entry['provider']}\t{model}" + detail)
 
 
 def choose_model(base_url, local_models, model_entries, openai_models, configure=None, default_model=None,
-                 ollama_instances=()):
+                 ollama_instances=(), facts=None):
     choices = []
 
     def show_menu():
@@ -1184,7 +1247,7 @@ def choose_model(base_url, local_models, model_entries, openai_models, configure
         print(f"  {len(choices)}. Account default")
         for model, name in openai_models.items():
             choices.append(("openai", model, None))
-            print(f"  {len(choices)}. {terminal_text(name)}")
+            print(f"  {len(choices)}. {terminal_text(name)}{facts_label((facts or {}).get(model))}")
 
     show_menu()
     while True:
@@ -1714,9 +1777,10 @@ def main(extra):
         )
     else:
         openai_models = cached_models(codex_home / "models_cache.json")
+        facts = model_facts(codex_home)
         if mode == "--list-models":
             list_models(
-                base_url, local_models, model_entries, openai_models, ollama_instances,
+                base_url, local_models, model_entries, openai_models, ollama_instances, facts,
                 machine_readable=extra == ["--list-models", "--json"],
             )
             return
@@ -1726,6 +1790,7 @@ def main(extra):
                 configure=lambda: configure_settings(path, profile),
                 default_model=default_model,
                 ollama_instances=ollama_instances,
+                facts=facts,
             )
             if selection is None:
                 return
